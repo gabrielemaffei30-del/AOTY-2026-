@@ -1,0 +1,364 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'gabrielemaffei30@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidAdminUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidAlbum(data) {
+      return data.keys().hasAll([
+          'title', 'artist', 'label', 'year', 'tracksCount', 'duration',
+          'coverUrl', 'verifiedCatalogId', 'coverAccent', 'coverMotif',
+          'description', 'votesCount', 'isPublished', 'createdByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'artist', 'label', 'year', 'tracksCount', 'duration',
+          'coverUrl', 'verifiedCatalogId', 'coverAccent', 'coverMotif',
+          'description', 'votesCount', 'isPublished', 'createdByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+        data.artist is string && data.artist.size() >= 2 && data.artist.size() <= 70 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 50 &&
+        data.year is int && data.year >= 1900 && data.year <= 2100 &&
+        data.tracksCount is int && data.tracksCount >= 1 && data.tracksCount <= 40 &&
+        data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 16 &&
+        data.coverUrl is string && data.coverUrl.size() <= 512 &&
+        data.verifiedCatalogId is string && data.verifiedCatalogId.size() <= 128 &&
+        data.coverAccent is string && data.coverAccent.size() >= 4 && data.coverAccent.size() <= 16 &&
+        data.coverMotif in ['vinyl', 'arch', 'grid', 'wave'] &&
+        data.description is string && data.description.size() <= 220 &&
+        data.votesCount is int && data.votesCount >= 0 && data.votesCount <= 1000000 &&
+        data.isPublished is bool && data.isPublished == true &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVote(data, albumId, voterUid) {
+      return data.keys().hasAll(['voterUid', 'albumId', 'voterName', 'voterEmail', 'createdAt']) &&
+        data.keys().hasOnly(['voterUid', 'albumId', 'voterName', 'voterEmail', 'createdAt']) &&
+        data.voterUid is string && data.voterUid.size() >= 1 && data.voterUid.size() <= 128 &&
+        data.voterUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.voterUid == request.auth.uid &&
+        data.voterUid == voterUid &&
+        data.albumId is string && data.albumId.size() >= 1 && data.albumId.size() <= 128 &&
+        data.albumId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.albumId == albumId &&
+        data.voterName is string && data.voterName.size() >= 1 && data.voterName.size() <= 80 &&
+        data.voterEmail is string && data.voterEmail.size() >= 3 && data.voterEmail.size() <= 160 &&
+        data.voterEmail == request.auth.token.email &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserVoteQuota(data, uid) {
+      return data.keys().hasAll(['uid', 'votedAlbumIds', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'votedAlbumIds', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == uid &&
+        (data.uid == request.auth.uid || isAdmin()) &&
+        data.votedAlbumIds is list && data.votedAlbumIds.size() <= 3 &&
+        (data.votedAlbumIds.size() == 0 || (data.votedAlbumIds[0] is string && data.votedAlbumIds[0].size() <= 128)) &&
+        (data.votedAlbumIds.size() < 2 || (data.votedAlbumIds[1] is string && data.votedAlbumIds[1].size() <= 128)) &&
+        (data.votedAlbumIds.size() < 3 || (data.votedAlbumIds[2] is string && data.votedAlbumIds[2].size() <= 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+          'albumId', 'authorUid', 'author', 'text', 'rating',
+          'likesCount', 'isPublic', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'albumId', 'authorUid', 'author', 'text', 'rating',
+          'likesCount', 'isPublic', 'createdAt', 'updatedAt'
+        ]) &&
+        data.albumId is string && data.albumId.size() >= 1 && data.albumId.size() <= 128 &&
+        data.albumId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.authorUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.author is string && data.author.size() >= 2 && data.author.size() <= 40 &&
+        data.text is string && data.text.size() >= 3 && data.text.size() <= 400 &&
+        (data.rating == null || (data.rating is int && data.rating >= 1 && data.rating <= 5)) &&
+        data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000 &&
+        data.isPublic is bool && data.isPublic == true &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommentLike(data, commentId, likerUid) {
+      return data.keys().hasAll(['likerUid', 'commentId', 'createdAt']) &&
+        data.keys().hasOnly(['likerUid', 'commentId', 'createdAt']) &&
+        data.likerUid is string && data.likerUid.size() >= 1 && data.likerUid.size() <= 128 &&
+        data.likerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.likerUid == request.auth.uid &&
+        data.likerUid == likerUid &&
+        data.commentId is string && data.commentId.size() >= 1 && data.commentId.size() <= 128 &&
+        data.commentId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.commentId == commentId &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserCommentLikes(data, uid) {
+      return data.keys().hasAll(['uid', 'likedCommentIds', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'likedCommentIds', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        data.uid == uid &&
+        data.likedCommentIds is list && data.likedCommentIds.size() <= 200 &&
+        (data.likedCommentIds.size() == 0 || (data.likedCommentIds[0] is string && data.likedCommentIds[0].size() <= 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Atomic Transition Helpers
+    // =========================================================================
+    function isAlbumVoteIncrement(albumId) {
+      return incoming().votesCount == existing().votesCount + 1 &&
+        !exists(/databases/$(database)/documents/albums/$(albumId)/votes/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/albums/$(albumId)/votes/$(request.auth.uid));
+    }
+
+    function isAlbumVoteDecrement(albumId) {
+      return existing().votesCount >= 1 &&
+        incoming().votesCount == existing().votesCount - 1 &&
+        exists(/databases/$(database)/documents/albums/$(albumId)/votes/$(request.auth.uid)) &&
+        !existsAfter(/databases/$(database)/documents/albums/$(albumId)/votes/$(request.auth.uid));
+    }
+
+    function isCommentLikeIncrement(commentId) {
+      return incoming().likesCount == existing().likesCount + 1 &&
+        !exists(/databases/$(database)/documents/comments/$(commentId)/likes/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/comments/$(commentId)/likes/$(request.auth.uid));
+    }
+
+    function isCommentLikeDecrement(commentId) {
+      return existing().likesCount >= 1 &&
+        incoming().likesCount == existing().likesCount - 1 &&
+        exists(/databases/$(database)/documents/comments/$(commentId)/likes/$(request.auth.uid)) &&
+        !existsAfter(/databases/$(database)/documents/comments/$(commentId)/likes/$(request.auth.uid));
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow create: if isAdmin() && isValidId(uid) &&
+        isValidAdminUser(incoming(), uid) &&
+        incoming().grantedAt == request.time;
+      allow update: if isAdmin() && isValidId(uid) &&
+        isValidAdminUser(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().grantedAt == existing().grantedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email']);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /albums/{albumId} {
+      allow get: if isValidId(albumId) && existing().isPublished == true;
+      allow list: if resource.data.isPublished == true;
+
+      allow create: if isAdmin() &&
+        isValidId(albumId) &&
+        isValidAlbum(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().votesCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(albumId) &&
+        isValidAlbum(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isAlbumVoteIncrement(albumId) && incoming().diff(existing()).affectedKeys().hasOnly(['votesCount', 'updatedAt'])) ||
+          (isAlbumVoteDecrement(albumId) && incoming().diff(existing()).affectedKeys().hasOnly(['votesCount', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(albumId);
+
+      match /votes/{voterUid} {
+        allow get: if isVerifiedUser() && isValidId(albumId) && isValidId(voterUid) && (isOwner(voterUid) || isAdmin());
+        allow list: if isBootstrappedAdmin() && resource.data.albumId == albumId;
+        allow create: if isVerifiedUser() &&
+          isValidId(albumId) &&
+          isValidId(voterUid) &&
+          isOwner(voterUid) &&
+          isValidVote(incoming(), albumId, voterUid) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/albums/$(albumId)) &&
+          getAfter(/databases/$(database)/documents/albums/$(albumId)).data.votesCount ==
+            get(/databases/$(database)/documents/albums/$(albumId)).data.votesCount + 1 &&
+          existsAfter(/databases/$(database)/documents/userVotes/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/userVotes/$(request.auth.uid)).data.votedAlbumIds.size() <= 3 &&
+          getAfter(/databases/$(database)/documents/userVotes/$(request.auth.uid)).data.votedAlbumIds.hasAll([albumId]);
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(albumId) &&
+          isValidId(voterUid) && (
+            isAdmin() || (
+              isOwner(voterUid) && (
+                !existsAfter(/databases/$(database)/documents/albums/$(albumId)) ||
+                getAfter(/databases/$(database)/documents/albums/$(albumId)).data.votesCount ==
+                  get(/databases/$(database)/documents/albums/$(albumId)).data.votesCount - 1
+              )
+            )
+          );
+      }
+    }
+
+    match /userVotes/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserVoteQuota(incoming(), uid) &&
+        incoming().votedAlbumIds.size() <= 1 &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        (isOwner(uid) || isAdmin()) &&
+        isValidUserVoteQuota(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['votedAlbumIds', 'updatedAt']) && (
+          (incoming().votedAlbumIds.size() == existing().votedAlbumIds.size() + 1 &&
+           incoming().votedAlbumIds.hasAll(existing().votedAlbumIds)) ||
+          (incoming().votedAlbumIds.size() <= existing().votedAlbumIds.size() &&
+           existing().votedAlbumIds.hasAll(incoming().votedAlbumIds))
+        );
+    }
+
+    match /userLikes/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserCommentLikes(incoming(), uid) &&
+        incoming().likedCommentIds.size() <= 1 &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserCommentLikes(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['likedCommentIds', 'updatedAt']);
+    }
+
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId) && existing().isPublic == true;
+      allow list: if isBootstrappedAdmin() || resource.data.isPublic == true;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(commentId) &&
+        isValidComment(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().likesCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/albums/$(incoming().albumId));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(commentId) &&
+        isValidComment(incoming()) &&
+        incoming().albumId == existing().albumId &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isCommentLikeIncrement(commentId) && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])) ||
+          (isCommentLikeDecrement(commentId) && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(commentId) &&
+        (isAdmin() || existing().authorUid == request.auth.uid);
+
+      match /likes/{likerUid} {
+        allow get: if isVerifiedUser() && isValidId(commentId) && isValidId(likerUid) && isOwner(likerUid);
+        allow create: if isVerifiedUser() &&
+          isValidId(commentId) &&
+          isValidId(likerUid) &&
+          isOwner(likerUid) &&
+          isValidCommentLike(incoming(), commentId, likerUid) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/comments/$(commentId)) &&
+          getAfter(/databases/$(database)/documents/comments/$(commentId)).data.likesCount ==
+            get(/databases/$(database)/documents/comments/$(commentId)).data.likesCount + 1;
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(commentId) &&
+          isValidId(likerUid) && (
+            isAdmin() || (
+              isOwner(likerUid) && (
+                !existsAfter(/databases/$(database)/documents/comments/$(commentId)) ||
+                getAfter(/databases/$(database)/documents/comments/$(commentId)).data.likesCount ==
+                  get(/databases/$(database)/documents/comments/$(commentId)).data.likesCount - 1
+              )
+            )
+          );
+      }
+    }
+  }
+}

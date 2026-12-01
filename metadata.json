@@ -1,0 +1,6 @@
+{
+  "name": "Albo 2026",
+  "description": "Classifica in tempo reale per votare il miglior album dell'anno con commenti della community.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
